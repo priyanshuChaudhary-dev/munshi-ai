@@ -6,6 +6,8 @@ from sqlalchemy.orm import Session
 from app.api.routes.payments import router as payments_router
 from app.api.routes.approvals import router as approvals_router
 
+from fastapi.middleware.cors import CORSMiddleware
+
 
 from app.database.session import get_db
 
@@ -13,6 +15,14 @@ app = FastAPI(
     title="Munshi API",
     description="Your personal AI staff",
     version="1.0.0"
+)
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["http://localhost:5173"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
 )
 
 
