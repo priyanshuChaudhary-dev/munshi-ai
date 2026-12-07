@@ -6,6 +6,7 @@ import {
   ShieldCheck,
   Activity,
   Bot,
+  MessageSquareText,
 } from "lucide-react";
 
 const menuItems = [
@@ -28,6 +29,11 @@ const menuItems = [
     name: "Activity",
     path: "/activity",
     icon: Activity,
+  },
+  {
+    name: "Assistant",
+    path: "/assistant",
+    icon: MessageSquareText,
   },
 ];
 

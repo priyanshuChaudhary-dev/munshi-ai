@@ -21,10 +21,13 @@ Munshi follows an approval-first architecture, where sensitive operations are va
 ## ✨ Current Features
 
 - **Dashboard:** View payment statistics and recent transactions.
-- **Payment Management:** View payment history retrieved from the backend.
+- **Payment Requests:** Create mock payment requests and view payment history.
 - **Approval Management:** Review pending payment requests.
 - **Approve / Reject:** Submit approval decisions through the backend API.
-- **Activity Dashboard:** Track payment activity and transaction statuses.
+- **Explicit Execution:** Separately confirm execution of an approved mock payment.
+- **Google Sign-In:** Authenticate each user before payment data is available.
+- **Audit Timeline:** Review paginated payment request, approval, and execution events.
+- **Qwen Tool Calling:** Prepare mock INR payment drafts with a restricted local tool set.
 - **Backend Integration:** React frontend connected to FastAPI APIs.
 - **Database Integration:** PostgreSQL database integration.
 - **Mock Payment Provider:** Safely test payment workflows without real transactions.
@@ -45,6 +48,7 @@ Munshi follows an approval-first architecture, where sensitive operations are va
 - SQLAlchemy
 - PostgreSQL
 - Pydantic
+- Ollama (Qwen 3.5)
 
 ### Development Tools
 - VS Code
@@ -54,45 +58,23 @@ Munshi follows an approval-first architecture, where sensitive operations are va
 ## 🏗️ Project Architecture
 
 ```text
-Munshi/
-│
-├── backend/
-│   ├── app/
-│   │   ├── api/
-│   │   ├── models/
-│   │   ├── schemas/
-│   │   └── services/
-│   ├── alembic/
-│   ├── requirements.txt
-│   └── ...
-│
-├── frontend/
-│   ├── src/
-│   │   ├── components/
-│   │   │   ├── Sidebar.tsx
-│   │   │   ├── Header.tsx
-│   │   │   └── StatCard.tsx
-│   │   │
-│   │   ├── pages/
-│   │   │   ├── Dashboard.tsx
-│   │   │   ├── Payments.tsx
-│   │   │   ├── Approvals.tsx
-│   │   │   └── Activity.tsx
-│   │   │
-│   │   ├── services/
-│   │   │   └── api.ts
-│   │   │
-│   │   ├── App.tsx
-│   │   └── main.tsx
-│   │
-│   ├── .env
-│   ├── package.json
-│   └── vite.config.ts
-│
-└── README.md
+React UI
+   │
+FastAPI auth + agent orchestrator ── Ollama / Qwen 3.5
+   │                   │
+   │          allowlisted tools + policy checks
+   │                   │
+   └────────── domain services ── PostgreSQL + audit log
+                         ▲
+                daily brief scheduler
 ```
 
-*Note: The architecture above represents the current frontend structure and the intended backend organization. Adjust backend paths if your actual folder names differ.*
+The payment-only Qwen tool-call flow is implemented. The broader agent tools
+and mock email, calendar, appointment, form, and reminder integrations are
+proposed work, not current features.
+See the [detailed agent architecture and tool schemas](docs/architecture.md).
+The [full multi-tool agent system prompt](docs/agent-system-prompt.md) is
+documented but not active; the payment planner uses a narrower prompt.
 
 ## ⚙️ Installation and Setup
 
@@ -126,13 +108,45 @@ Install dependencies:
 pip install -r requirements.txt
 ```
 
-Configure your environment variables in the backend `.env` file:
+Configure these variables in the project-root `.env` file:
 
 ```env
 DATABASE_URL=your_postgresql_database_url
+APP_ENV=development
+GOOGLE_CLIENT_ID=your_google_oauth_client_id
+GOOGLE_CLIENT_SECRET=your_google_oauth_client_secret
+GOOGLE_REDIRECT_URI=http://localhost:8000/api/auth/callback
+FRONTEND_URL=http://localhost:5173
+SESSION_SECRET=replace_with_a_random_secret_at_least_32_characters
+OLLAMA_BASE_URL=http://127.0.0.1:11434
+OLLAMA_MODEL=qwen3.5:4b
+OLLAMA_TIMEOUT_SECONDS=90
 ```
 
-Run database migrations using your configured Alembic setup:
+Install Ollama and make sure the selected model is available:
+
+```powershell
+ollama pull qwen3.5:4b
+ollama list
+```
+
+The backend sends task text to the configured Ollama server. The default is
+local; use a trusted local endpoint when handling private information.
+
+Register `http://localhost:8000/api/auth/callback` as an authorized redirect URI
+in Google Cloud Console. Generate a session secret with:
+
+```powershell
+python -c "import secrets; print(secrets.token_urlsafe(48))"
+```
+
+In production, set `APP_ENV=production`, use HTTPS for both public URLs, and
+provide secrets through your deployment secret manager. The backend refuses to
+start in production when required OAuth or session settings are missing.
+The frontend and API should be deployed on the same site so the `SameSite=Lax`
+session cookie is available to authenticated requests.
+
+Run database migrations:
 
 ```bash
 alembic upgrade head
@@ -194,6 +208,12 @@ http://localhost:5173
 |---|---|---|
 | GET | `/` | Backend root |
 | GET | `/health/db` | Database health check |
+| GET | `/api/auth/login` | Start Google OAuth sign-in |
+| GET | `/api/auth/callback` | Complete Google OAuth sign-in |
+| GET | `/api/auth/me` | Get the current signed-in user |
+| POST | `/api/auth/logout` | Clear the current session |
+| GET | `/api/activity/?limit=20&offset=0` | Read the signed-in user's audit events |
+| POST | `/api/assistant/plan` | Prepare a draft with Ollama; does not execute actions |
 | GET | `/api/payments/` | Get payment history |
 | POST | `/api/payments/` | Create payment request |
 | POST | `/api/payments/{payment_id}/execute` | Execute payment |
@@ -216,12 +236,21 @@ Possible decisions:
 
 Munshi uses an approval-first workflow for sensitive actions.
 
-1. A payment request is created.
-2. An approval request is generated.
-3. The user reviews the request.
-4. The user approves or rejects it.
-5. The backend validates the approval state.
-6. Payment execution is permitted only when the backend's approval checks pass.
+1. The user signs in with Google; the backend verifies the identity and
+   associates requests with that account.
+2. A payment request and its approval request are created together.
+3. The user reviews the payment details and approves or rejects the request.
+4. After approval, the user separately confirms payment execution.
+5. The backend validates ownership and approval state before the mock provider
+   runs.
+
+The assistant can extract a payment draft, but it cannot create, approve, or
+execute one by itself. A user must explicitly create the approval request,
+review and approve it, then separately confirm execution. Unsupported tasks or
+missing payment details require clarification. Assistant prompts are not stored
+in Munshi's database.
+
+The current provider is a simulation only; it does not move real money.
 
 The frontend does not independently authorize sensitive actions.
 
@@ -234,6 +263,8 @@ Example payment request:
 ```json
 {
   "provider": "mock",
+  "payee": "City Power",
+  "reason": "Electricity bill",
   "bill_reference": "MUNSHI-TEST-001",
   "amount": 1500,
   "currency": "INR"
@@ -248,6 +279,9 @@ Test scenarios:
 - Attempt to execute an unapproved payment.
 - Attempt to execute a rejected payment.
 - Attempt to reuse an already-decided approval.
+- Ask the assistant to prepare an INR mock payment; verify details before creating it.
+- Omit the amount or currency and verify the assistant asks for clarification.
+- Ask for a non-payment task and verify no actionable draft is produced.
 
 ## 🗺️ Roadmap
 
@@ -262,13 +296,21 @@ Test scenarios:
 - [x] Approvals page integration
 - [x] Activity page integration
 - [x] Frontend routing
-- [ ] Dedicated audit/activity log
-- [ ] AI agent integration
-- [ ] Natural-language task management
+- [x] Google OAuth sign-in implementation (requires provider credentials)
+- [x] Dedicated, user-scoped payment audit timeline
+- [x] Local Ollama Qwen 3.5 payment-request drafting
+- [x] Natural-language payment-request extraction
+- [x] Restricted Qwen tool calls for payment drafts and clarification
+- [ ] AI agent integration for additional administrative workflows
+- [ ] Natural-language task management beyond payment requests
 - [ ] Gmail integration
 - [ ] Google Calendar integration
 - [ ] Additional payment providers
 - [ ] Production deployment
+
+The audit log records new payment and approval transitions after the migration.
+Existing payments receive a request-created event during migration; historical
+approval and execution events cannot be reconstructed.
 
 ## 🎯 Vision
 

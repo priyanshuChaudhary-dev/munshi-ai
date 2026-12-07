@@ -12,12 +12,15 @@ from fastapi import HTTPException
 from sqlalchemy import select
 
 from app.models import Approval, Payment
+from app.services.audit_service import record_audit_event
 
 
 def create_payment_with_approval(
     db: Session,
     user_id: uuid.UUID,
     provider: str,
+    payee: str,
+    reason: str,
     bill_reference: str | None,
     amount: Decimal,
     currency: str = "INR",
@@ -29,6 +32,8 @@ def create_payment_with_approval(
 
     payload = {
         "provider": provider,
+        "payee": payee,
+        "reason": reason,
         "bill_reference": bill_reference,
         "amount": str(amount),
         "currency": currency,
@@ -74,6 +79,13 @@ def create_payment_with_approval(
         )
 
         db.add(payment)
+        db.flush()
+        record_audit_event(
+            db=db,
+            user_id=user_id,
+            payment_id=payment.id,
+            event_type="payment.requested",
+        )
         db.commit()
 
         db.refresh(payment)
@@ -145,6 +157,12 @@ def decide_payment_approval(
         if approval.expires_at <= datetime.now(timezone.utc):
             approval.status = "expired"
             payment.status = "cancelled"
+            record_audit_event(
+                db=db,
+                user_id=user_id,
+                payment_id=payment.id,
+                event_type="approval.expired",
+            )
             db.commit()
 
             raise HTTPException(
@@ -172,6 +190,17 @@ def decide_payment_approval(
         # 6. Verify payment details match approved details.
         payload = approval.action_payload
 
+        if decision == "approved" and (
+            not payload.get("payee") or not payload.get("reason")
+        ):
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    "This payment request lacks payee or reason details. "
+                    "Create a new request with complete details."
+                ),
+            )
+
         if (
             payload.get("provider") != payment.provider
             or payload.get("bill_reference") != payment.bill_reference
@@ -188,8 +217,17 @@ def decide_payment_approval(
 
         if decision == "approved":
             approval.approved_at = datetime.now(timezone.utc)
+            event_type = "approval.approved"
         else:
             payment.status = "cancelled"
+            event_type = "approval.rejected"
+
+        record_audit_event(
+            db=db,
+            user_id=user_id,
+            payment_id=payment.id,
+            event_type=event_type,
+        )
 
         db.commit()
         db.refresh(approval)

@@ -12,6 +12,7 @@ from sqlalchemy.orm import Session
 from app.models import Approval, Payment
 
 from app.providers.payment_providers import MockPaymentProvider
+from app.services.audit_service import record_audit_event
 
 
 def validate_payment_approval(
@@ -81,6 +82,12 @@ def validate_payment_approval(
         payment.status = "cancelled"
 
         # Save both changes before raising the exception.
+        record_audit_event(
+            db=db,
+            user_id=user_id,
+            payment_id=payment.id,
+            event_type="approval.expired",
+        )
         db.commit()
 
         raise HTTPException(
@@ -121,6 +128,15 @@ def validate_payment_approval(
 
     # Verify payment details against the original payload.
     payload = approval.action_payload
+
+    if not payload.get("payee") or not payload.get("reason"):
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                "This payment lacks payee or reason details and cannot be "
+                "executed. Create a new request with complete details."
+            ),
+        )
 
     if payload.get("provider") != payment.provider:
         raise HTTPException(
@@ -206,6 +222,14 @@ def execute_payment(
         else:
             payment.status = "failed"
 
+        record_audit_event(
+            db=db,
+            user_id=user_id,
+            payment_id=payment.id,
+            event_type=(
+                "payment.succeeded" if result["success"] else "payment.failed"
+            ),
+        )
         db.commit()
 
         return {

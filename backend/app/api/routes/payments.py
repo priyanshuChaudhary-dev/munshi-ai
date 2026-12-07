@@ -7,11 +7,10 @@ from sqlalchemy import select
 
 from app.core.dependencies import get_current_user
 from app.database.session import get_db
-from app.models import User
+from app.models import Approval, Payment, User
 from app.schemas.payment import PaymentCreate, PaymentHistoryResponse, PaymentResponse
 from app.services.approval_service import create_payment_with_approval
 from app.services.payment_service import execute_payment
-from app.models import Payment, User
 
 router = APIRouter(prefix="/payments", tags=["Payments"])
 
@@ -27,12 +26,23 @@ def create_payment(
             db=db,
             user_id=current_user.id,
             provider=payment_data.provider,
+            payee=payment_data.payee,
+            reason=payment_data.reason,
             bill_reference=payment_data.bill_reference,
             amount=payment_data.amount,
             currency=payment_data.currency.upper(),
         )
 
-        return payment
+        return PaymentResponse(
+            id=payment.id,
+            approval_id=payment.approval_id,
+            provider=payment.provider,
+            payee=payment_data.payee,
+            reason=payment_data.reason,
+            amount=payment.amount,
+            currency=payment.currency,
+            status=payment.status,
+        )
 
     except HTTPException:
         raise
@@ -72,10 +82,27 @@ def get_payment_history(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    payments = db.scalars(
-        select(Payment)
+    rows = db.execute(
+        select(Payment, Approval.status, Approval.action_payload)
+        .join(Approval, Payment.approval_id == Approval.id)
         .where(Payment.user_id == current_user.id)
         .order_by(Payment.created_at.desc())
     ).all()
 
-    return payments
+    return [
+        PaymentHistoryResponse(
+            id=payment.id,
+            approval_id=payment.approval_id,
+            provider=payment.provider,
+            payee=action_payload.get("payee"),
+            reason=action_payload.get("reason"),
+            bill_reference=payment.bill_reference,
+            amount=payment.amount,
+            currency=payment.currency,
+            status=payment.status,
+            approval_status=approval_status,
+            provider_reference=payment.provider_reference,
+            created_at=payment.created_at,
+        )
+        for payment, approval_status, action_payload in rows
+    ]

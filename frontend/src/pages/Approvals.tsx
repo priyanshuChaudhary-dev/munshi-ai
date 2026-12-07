@@ -25,23 +25,65 @@ function Approvals() {
   }
 
   useEffect(() => {
-    loadPayments();
+    let active = true;
+
+    getPayments()
+      .then((data) => {
+        if (active) {
+          setPayments(data);
+        }
+      })
+      .catch((err) => {
+        if (active) {
+          setError(
+            err instanceof Error ? err.message : "Failed to load payments"
+          );
+        }
+      })
+      .finally(() => {
+        if (active) {
+          setLoading(false);
+        }
+      });
+
+    return () => {
+      active = false;
+    };
   }, []);
 
   const pendingPayments = payments.filter(
-    (payment) => payment.status === "pending_approval"
+    (payment) =>
+      payment.status === "pending_approval" &&
+      payment.approval_status === "pending"
   );
 
   async function handleDecision(
-    approvalId: string,
+    payment: Payment,
     decision: "approved" | "rejected"
   ) {
-    setProcessingId(approvalId);
+    if (decision === "approved" && (!payment.payee || !payment.reason)) {
+      setError(
+        "This older request has no payee or reason. Create a new request with complete details."
+      );
+      return;
+    }
+
+    const confirmed = window.confirm(
+      `${decision === "approved" ? "Approve" : "Reject"} this mock payment request?\n\nPayee: ${payment.payee || "Not recorded"}\nAmount: ${payment.currency} ${payment.amount}\nReason: ${payment.reason || "Not recorded"}\nBill reference: ${payment.bill_reference || "Not provided"}`
+    );
+    if (!confirmed) {
+      return;
+    }
+
+    setProcessingId(payment.approval_id);
     setError("");
     setMessage("");
 
     try {
-      const result = await submitApprovalDecision(approvalId, decision);
+      const result = await submitApprovalDecision(
+        payment.approval_id,
+        decision
+      );
 
       setMessage(result.message || `Request ${decision} successfully`);
 
@@ -104,10 +146,13 @@ function Approvals() {
               <div className="flex items-start justify-between gap-4">
                 <div>
                   <h3 className="font-semibold text-slate-800">
-                    {payment.bill_reference}
+                    {payment.payee || "Payee not recorded"}
                   </h3>
                   <p className="mt-1 text-sm text-slate-500">
-                    Provider: {payment.provider}
+                    {payment.reason || "Reason not recorded"}
+                  </p>
+                  <p className="mt-1 text-sm text-slate-500">
+                    Bill reference: {payment.bill_reference || "Not provided"}
                   </p>
                 </div>
 
@@ -128,11 +173,20 @@ function Approvals() {
                 Approval ID: {payment.approval_id}
               </p>
 
+              {(!payment.payee || !payment.reason) && (
+                <p className="mt-4 text-sm text-amber-700">
+                  This older request lacks payee or reason details. It cannot
+                  be approved; reject it and create a complete request.
+                </p>
+              )}
+
               <div className="mt-6 flex gap-3">
                 <button
-                  disabled={processingId !== null}
-                  onClick={() =>
-                    handleDecision(payment.approval_id, "approved")
+                  onClick={() => handleDecision(payment, "approved")}
+                  disabled={
+                    processingId !== null ||
+                    !payment.payee ||
+                    !payment.reason
                   }
                   className="rounded-xl bg-emerald-600 px-5 py-2.5 font-medium text-white hover:bg-emerald-700 disabled:opacity-50"
                 >
@@ -143,9 +197,7 @@ function Approvals() {
 
                 <button
                   disabled={processingId !== null}
-                  onClick={() =>
-                    handleDecision(payment.approval_id, "rejected")
-                  }
+                  onClick={() => handleDecision(payment, "rejected")}
                   className="rounded-xl bg-red-600 px-5 py-2.5 font-medium text-white hover:bg-red-700 disabled:opacity-50"
                 >
                   Reject

@@ -1,134 +1,166 @@
-
 import { useEffect, useState } from "react";
 import {
   Activity as ActivityIcon,
   CheckCircle,
   Clock,
-  XCircle,
   CreditCard,
+  XCircle,
 } from "lucide-react";
 
-import { getPayments, type Payment } from "../services/api";
+import { getActivity, type ActivityEvent, type ActivityPage } from "../services/api";
+
+const PAGE_SIZE = 20;
+
+function getEventDetails(eventType: string) {
+  switch (eventType) {
+    case "payment.requested":
+      return {
+        label: "Payment request created",
+        icon: Clock,
+        color: "text-amber-600 bg-amber-100",
+      };
+    case "approval.approved":
+      return {
+        label: "Payment approved",
+        icon: CheckCircle,
+        color: "text-emerald-600 bg-emerald-100",
+      };
+    case "approval.rejected":
+      return {
+        label: "Payment rejected",
+        icon: XCircle,
+        color: "text-red-600 bg-red-100",
+      };
+    case "approval.expired":
+      return {
+        label: "Approval expired",
+        icon: Clock,
+        color: "text-amber-600 bg-amber-100",
+      };
+    case "payment.succeeded":
+      return {
+        label: "Payment completed",
+        icon: CheckCircle,
+        color: "text-emerald-600 bg-emerald-100",
+      };
+    case "payment.failed":
+      return {
+        label: "Payment failed",
+        icon: XCircle,
+        color: "text-red-600 bg-red-100",
+      };
+    default:
+      return {
+        label: eventType.replaceAll(".", " ").replaceAll("_", " "),
+        icon: CreditCard,
+        color: "text-slate-600 bg-slate-100",
+      };
+  }
+}
 
 function Activity() {
-  const [payments, setPayments] = useState<Payment[]>([]);
+  const [page, setPage] = useState<ActivityPage | null>(null);
+  const [pageIndex, setPageIndex] = useState(0);
+  const [retry, setRetry] = useState(0);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
 
   useEffect(() => {
-    getPayments()
-      .then(setPayments)
+    let active = true;
+
+    getActivity(PAGE_SIZE, pageIndex * PAGE_SIZE)
+      .then((data) => {
+        if (active) {
+          setPage(data);
+          setError("");
+        }
+      })
       .catch((err) => {
-        setError(err.message || "Unable to load activity");
+        if (active) {
+          setError(err instanceof Error ? err.message : "Unable to load activity");
+        }
       })
       .finally(() => {
-        setLoading(false);
+        if (active) {
+          setLoading(false);
+        }
       });
-  }, []);
 
-  const activities = [...payments].sort(
-    (a, b) =>
-      new Date(b.created_at).getTime() -
-      new Date(a.created_at).getTime()
-  );
+    return () => {
+      active = false;
+    };
+  }, [pageIndex, retry]);
 
-  function getStatusDetails(status: string) {
-    switch (status) {
-      case "succeeded":
-        return {
-          label: "Payment completed",
-          icon: CheckCircle,
-          color: "text-emerald-600 bg-emerald-100",
-        };
+  function changePage(nextPage: number) {
+    setLoading(true);
+    setError("");
+    setPageIndex(nextPage);
+  }
 
-      case "pending_approval":
-        return {
-          label: "Waiting for approval",
-          icon: Clock,
-          color: "text-amber-600 bg-amber-100",
-        };
-
-      case "cancelled":
-        return {
-          label: "Payment cancelled",
-          icon: XCircle,
-          color: "text-red-600 bg-red-100",
-        };
-
-      default:
-        return {
-          label: status.replaceAll("_", " "),
-          icon: CreditCard,
-          color: "text-slate-600 bg-slate-100",
-        };
-    }
+  function retryLoading() {
+    setLoading(true);
+    setError("");
+    setRetry((current) => current + 1);
   }
 
   if (loading) {
-    return <div className="p-8">Loading activity...</div>;
+    return <div className="p-8 text-slate-500">Loading activity...</div>;
   }
 
-  if (error) {
-    return <div className="p-8 text-red-600">Error: {error}</div>;
+  if (error || !page) {
+    return (
+      <div className="p-8">
+        <p className="text-red-600">{error || "Activity is unavailable."}</p>
+        <button
+          onClick={retryLoading}
+          className="mt-4 rounded-lg bg-slate-900 px-4 py-2 text-sm font-medium text-white"
+        >
+          Retry
+        </button>
+      </div>
+    );
   }
+
+  const firstItem = page.total === 0 ? 0 : page.offset + 1;
+  const lastItem = Math.min(page.offset + page.items.length, page.total);
 
   return (
     <div className="p-8">
       <div className="mb-8">
-        <h1 className="text-2xl font-bold text-slate-800">
-          Activity
-        </h1>
+        <h1 className="text-2xl font-bold text-slate-800">Activity</h1>
         <p className="mt-2 text-slate-500">
-          Track your recent payment activity in Munshi.
+          A record of payment requests, approvals, and execution outcomes.
         </p>
       </div>
 
-      <div className="mb-6 grid grid-cols-1 gap-5 sm:grid-cols-3">
-        <div className="rounded-2xl border bg-white p-5">
-          <p className="text-sm text-slate-500">Total Activities</p>
-          <h2 className="mt-2 text-3xl font-bold text-slate-800">
-            {payments.length}
-          </h2>
-        </div>
-
-        <div className="rounded-2xl border bg-white p-5">
-          <p className="text-sm text-slate-500">Completed</p>
-          <h2 className="mt-2 text-3xl font-bold text-emerald-600">
-            {payments.filter((p) => p.status === "succeeded").length}
-          </h2>
-        </div>
-
-        <div className="rounded-2xl border bg-white p-5">
-          <p className="text-sm text-slate-500">Pending</p>
-          <h2 className="mt-2 text-3xl font-bold text-amber-600">
-            {payments.filter((p) => p.status === "pending_approval").length}
-          </h2>
-        </div>
-      </div>
-
       <div className="rounded-2xl border border-slate-200 bg-white">
-        <div className="border-b border-slate-200 p-6">
+        <div className="flex items-center justify-between border-b border-slate-200 p-6">
           <div className="flex items-center gap-3">
             <ActivityIcon className="text-blue-600" size={22} />
-            <h2 className="text-lg font-semibold text-slate-800">
-              Recent Activity
-            </h2>
+            <div>
+              <h2 className="text-lg font-semibold text-slate-800">
+                Audit timeline
+              </h2>
+              <p className="mt-1 text-sm text-slate-500">
+                {page.total} recorded {page.total === 1 ? "event" : "events"}
+              </p>
+            </div>
           </div>
         </div>
 
-        {activities.length === 0 ? (
+        {page.items.length === 0 ? (
           <div className="p-8 text-center text-slate-500">
-            No activity found.
+            No audit events have been recorded yet.
           </div>
         ) : (
           <div className="divide-y divide-slate-100">
-            {activities.map((payment) => {
-              const details = getStatusDetails(payment.status);
+            {page.items.map((event: ActivityEvent) => {
+              const details = getEventDetails(event.event_type);
               const StatusIcon = details.icon;
 
               return (
                 <div
-                  key={payment.id}
+                  key={event.id}
                   className="flex items-start gap-4 p-6 hover:bg-slate-50"
                 >
                   <div className={`rounded-xl p-3 ${details.color}`}>
@@ -139,24 +171,47 @@ function Activity() {
                     <h3 className="font-semibold text-slate-800">
                       {details.label}
                     </h3>
-
                     <p className="mt-1 text-sm text-slate-500">
-                      {payment.bill_reference} · {payment.provider}
+                      {event.bill_reference || "Payment request"}
+                      {event.provider ? ` · ${event.provider}` : ""}
                     </p>
-
                     <p className="mt-2 text-xs text-slate-400">
-                      {new Date(payment.created_at).toLocaleString("en-IN")}
+                      {new Date(event.created_at).toLocaleString("en-IN")}
                     </p>
                   </div>
 
-                  <p className="whitespace-nowrap font-semibold text-slate-800">
-                    {payment.currency} {payment.amount}
-                  </p>
+                  {event.amount !== null && event.currency !== null && (
+                    <p className="whitespace-nowrap font-semibold text-slate-800">
+                      {event.currency} {event.amount}
+                    </p>
+                  )}
                 </div>
               );
             })}
           </div>
         )}
+
+        <div className="flex items-center justify-between border-t border-slate-200 p-4">
+          <p className="text-sm text-slate-500">
+            Showing {firstItem}–{lastItem} of {page.total}
+          </p>
+          <div className="flex gap-2">
+            <button
+              disabled={pageIndex === 0 || loading}
+              onClick={() => changePage(pageIndex - 1)}
+              className="rounded-lg border border-slate-300 px-3 py-2 text-sm disabled:opacity-50"
+            >
+              Previous
+            </button>
+            <button
+              disabled={lastItem >= page.total || loading}
+              onClick={() => changePage(pageIndex + 1)}
+              className="rounded-lg border border-slate-300 px-3 py-2 text-sm disabled:opacity-50"
+            >
+              Next
+            </button>
+          </div>
+        </div>
       </div>
     </div>
   );
